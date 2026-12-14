@@ -8,7 +8,7 @@
 import * as THREE from 'three';
 import { People } from '../../shared/people/people.js';
 import { BallForm, PICK, PASS, SHOT, hopAt } from '../../shared/people/ballpose.js';
-import { BALL_RADIUS, RIM_Y, releasePoint, spotPosition } from './physics.js';
+import { BACKSPIN, BALL_RADIUS, RIM_Y, releasePoint, spotPosition } from './physics.js';
 
 /** 던지는 사람: 플레이어 1·2 (2인 대전). 남자는 한 손 슛, 여자는 그 시절의 두 손 슛 */
 export const SHOOTERS = ['p01', 'p09'];
@@ -45,7 +45,7 @@ export class Hoopers {
   build(ballMesh) {
     this.ballMesh = ballMesh;
     const [friend, ...shooters] = this.actors;
-    this.shooters = shooters.map((actor) => ({ actor, form: new BallForm(actor), mode: 'free', t: 0, tr: null, w: 0 }));
+    this.shooters = shooters.map((actor) => ({ actor, form: new BallForm(actor), mode: 'free', t: 0, tr: null, w: 0, turn: 0 }));
     this.friend = { actor: friend, form: new BallForm(friend), mode: 'pick', t: 0, w: 0, slot: 0, carry: false };
     for (const a of [friend, ...shooters]) this.scene.add(a.holder);
     this.friendBall = this.ballMesh();
@@ -103,6 +103,7 @@ export class Hoopers {
     });
     // 공은 자리에 딸린 것: 들고 있었으면 새 사람이 이어서 든다
     const sh = this.shooter;
+    if (sh.release || (sh.mode === 'catch' && this.pass)) return;
     sh.mode = this.has ? 'hold' : 'free';
     sh.t = 1;
     sh.w = this.has ? 1 : 0;
@@ -133,8 +134,10 @@ export class Hoopers {
     for (const sh of this.shooters) {
       sh.release?.(null); // (슛 동작 중이었으면 그 슛은 없던 것으로)
       sh.release = null;
+      sh.tr = null;
       sh.mode = 'free';
       sh.w = 0;
+      sh.turn = 0;
       sh.form.rest();
       sh.actor.holder.position.y = 0;
     }
@@ -163,10 +166,22 @@ export class Hoopers {
     });
   }
 
-  /** 3인칭에서 손에 든 공의 자리 (없으면 null) */
-  handBall() {
-    if (this.view !== 'third' || !this.has) return null;
-    return this.shooter.form.ball;
+  /** 3인칭에서 손에 든 공의 자리 (없으면 null)와 회전 */
+  handBall(rotation) {
+    // 슛을 놓은 프레임에도 공을 그린다. 물리 엔진의 공은 다음 프레임부터 보인다.
+    const sh = this.shooter;
+    if (this.view !== 'third' || (!this.has && sh.mode !== 'shot')) return null;
+    const p = sh.form.ball;
+    if (rotation && p && sh.mode === 'shot') {
+      // 손목을 젖혔다가 손끝에서 역회전을 건다. 놓을 때 각도는 0, 각속도는 launch와 같다.
+      const start = SHOT.RELEASE - SHOT.FLICK;
+      const wind = ease((sh.t - SHOT.DIP) / (start - SHOT.DIP));
+      const flick = Math.max(0, (sh.t - start) / SHOT.FLICK);
+      const heading = Math.atan2(-p.x, -p.z) - sh.yaw;
+      const axis = _v.set(-Math.cos(heading), 0, Math.sin(heading));
+      rotation.setFromAxisAngle(axis, 0.5 * BACKSPIN * SHOT.FLICK * (flick ** 2 - wind));
+    } else rotation?.identity();
+    return p;
   }
 
   // ---------- 매 프레임 ----------
@@ -175,9 +190,10 @@ export class Hoopers {
   update(dt) {
     if (!this.friend) return false;
     this.time += dt;
+    // 공이 도착한 프레임에 바로 손에 그린다.
+    this.updatePass(dt);
     this.updateShooter(dt);
     this.updateFriend(dt);
-    this.updatePass(dt);
     for (let i = 0; i < HEAP; i++) {
       if (this.refill[i] > 0 && this.time >= this.refill[i]) this.refill[i] = 0;
       const f = this.friend;
@@ -190,21 +206,24 @@ export class Hoopers {
   updateShooter(dt) {
     const third = this.view === 'third';
     for (const [i, sh] of this.shooters.entries()) {
-      if (!third || i !== this.player) continue;
+      // 점프 중에 1인칭으로 바꿔도 시작한 슛은 손을 떠날 때까지 진행한다.
+      if (i !== this.player || (!third && !sh.release)) continue;
       const a = sh.actor;
       a.update(dt);
       sh.t += dt;
       a.holder.position.y = 0;
       // 조준하는 쪽으로 몸을 돌린다 (yaw 가 + 면 오른쪽: physics.launch 와 같이)
-      a.holder.rotation.y = Math.atan2(this.toHoop.x, this.toHoop.z) - (sh.mode === 'shot' ? sh.yaw : this.yaw);
+      const yaw = sh.mode === 'shot' && sh.tr === null ? sh.yaw : this.yaw;
+      sh.turn += (yaw - sh.turn) * (1 - Math.exp(-dt * 16));
+      a.holder.rotation.y = Math.atan2(this.toHoop.x, this.toHoop.z) - sh.turn;
       const form = sh.form;
-      // 공이 손을 떠난 뒤 패스가 먼저 오면 팔로스루를 끊고 받는다. (받는 순간 동작 시간이 처음으로 돌아가므로,
-      // 슛 상태로 남아 있으면 슛 동작을 처음부터 한 번 더 했다)
-      const incoming = this.has || (this.pass && this.pass.T - this.pass.t < CATCH_LEAD);
-      if (sh.mode === 'shot' && sh.tr !== null && incoming) sh.mode = 'free';
+      const remaining = this.pass ? this.pass.T - this.pass.t : Infinity;
+      // 다음 패스를 받으러 팔을 내리는 동안에도 착지는 끝까지 이어 간다.
+      if (sh.mode === 'shot' && sh.tr !== null && (this.has || remaining < CATCH_LEAD)) sh.mode = 'catch';
       if (sh.mode === 'shot') {
+        // 프레임 간격에 관계없이 같은 자세에서 놓는다.
+        if (sh.tr === null && sh.t >= SHOT.RELEASE) sh.t = sh.tr = SHOT.RELEASE;
         a.holder.position.y = hopAt(form.one, sh.t);
-        if (sh.tr === null && sh.t >= SHOT.TOP) sh.tr = sh.t;
         form.pose('shot', { t: sh.t, tr: sh.tr });
         if (sh.tr !== null && sh.release) {
           // 놓는 순간: 공이 이 자리에서 날아간다
@@ -213,7 +232,7 @@ export class Hoopers {
           sh.release({ x: from.x, y: from.y, z: from.z });
           sh.release = null;
         }
-        if (sh.tr !== null && sh.t > sh.tr + SHOT.FLICK + SHOT.FOLLOW + 0.25) {
+        if (sh.tr !== null && sh.t > sh.tr + SHOT.FOLLOW + 0.25) {
           sh.mode = 'free';
           sh.t = 0;
           sh.w = 1;
@@ -221,9 +240,12 @@ export class Hoopers {
       } else if (this.has) {
         sh.mode = 'hold';
         form.pose('hold', { t: sh.t });
-      } else if (this.pass && this.pass.T - this.pass.t < CATCH_LEAD) {
+      } else if (remaining < CATCH_LEAD) {
         sh.mode = 'catch';
-        form.pose('catch', { at: this.passBall.position, to: this.pass.to });
+        form.pose('catch', {
+          t: sh.t, tr: sh.tr, at: this.passBall.position, to: this.pass.to,
+          reach: ease((CATCH_LEAD - remaining) / 0.34),
+        });
       } else {
         // 팔을 내린다
         sh.mode = 'free';
@@ -275,6 +297,7 @@ export class Hoopers {
         if (!this.has && !this.pass) this.goFriend('pass');
         break;
       case 'pass':
+        if (f.carry) f.t = Math.min(f.t, PASS.PUSH);
         form.pose('pass', { t: f.t });
         if (f.carry && f.t >= PASS.PUSH) {
           f.carry = false;
@@ -298,7 +321,11 @@ export class Hoopers {
 
   /** 공을 받는 자리: 3인칭은 던지는 사람의 가슴 앞, 1인칭은 공을 놓는 자리(화면 아래 가운데) */
   catchPoint() {
-    if (this.view === 'third' && this.shooter?.form.ok) return this.shooter.form.holdPoint();
+    if (this.view === 'third' && this.shooter?.form.ok) {
+      const p = this.shooter.form.holdPoint();
+      // 가슴에 닿기 전에 양손으로 먼저 받아 몸 쪽으로 당긴다.
+      return p.addScaledVector(_v.copy(this.friend.actor.holder.position).sub(p).setY(0).normalize(), 0.14);
+    }
     const p = releasePoint(this.stage.distance, this.stage.angle);
     return new THREE.Vector3(p.x, p.y, p.z);
   }
@@ -326,6 +353,7 @@ export class Hoopers {
     this.pass = null;
     this.passBall.visible = false;
     this.has = true;
+    this.shooter.tr = null;
     this.shooter.t = 0; // (받은 손이 공을 가슴으로 가져온다: BallForm 'hold' 의 처음)
     this.onEvent?.({ type: 'catch' });
     for (const resolve of this.waiters.splice(0)) resolve();

@@ -322,12 +322,13 @@ export class Stance {
 
   // drop: metres the hips come down; lean: rad forward from the hips; side: rad towards the figure's +X;
   // sway, fwd: metres the hips move towards +X / the way the figure faces
-  apply({ drop = 0, lean = 0, side = 0, sway = 0, fwd = 0 } = {}) {
+  // twist: turn the upper torso towards +X in radians, keeping the feet planted
+  apply({ drop = 0, lean = 0, side = 0, sway = 0, fwd = 0, twist = 0 } = {}) {
     if (!this.ok) return;
     const h = this.actor.holder;
     this.release();
     const mag = Math.abs(drop) + Math.abs(sway) + Math.abs(fwd), bent = Math.abs(lean) + Math.abs(side);
-    if (mag < 1e-4 && bent < 1e-4) return;
+    if (mag < 1e-4 && bent < 1e-4 && Math.abs(twist) < 1e-4) return;
     h.updateMatrixWorld(true);
     h.getWorldQuaternion(_hq);
     for (const x of this.turned) x.clip.copy(x.b.quaternion);
@@ -360,10 +361,17 @@ export class Stance {
       // the head stays up as the back goes over (the clips drive Head, so this lasts the frame)
       if (this.head && lean > 0.2) { this.head.quaternion.multiply(_lq.setFromAxisAngle(X, -0.55 * (lean - 0.2))); this.head.updateWorldMatrix(false, true); }
     }
+    if (twist) {
+      const torso = this.back[this.back.length - 1].b;
+      const axis = _ax.copy(UP).applyQuaternion(_hq).applyQuaternion(torso.parent.getWorldQuaternion(_bq).invert());
+      torso.quaternion.premultiply(_tq.setFromAxisAngle(axis, twist));
+      torso.updateWorldMatrix(false, true);
+    }
     for (const x of this.turned) { x.set.copy(x.b.quaternion); x.on = true; }
     this.at.set.copy(this.body.position); this.at.on = true;
     // the legs to the feet: knees forward, and apart as the squat deepens
     const w = Math.min(1, (mag + 0.3 * bent) / 0.04), wide = Math.min(1, Math.max(0, drop) / 0.45);
+    if (!w) return;
     this.legs.forEach((leg, i) => {
       leg.up.getWorldPosition(_j); leg.low.getWorldPosition(_k); leg.foot.getWorldPosition(_e);
       const l1 = _j.distanceTo(_k), l2 = this.shin[i].length() * l1 / leg.low.position.length();

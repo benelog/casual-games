@@ -553,7 +553,7 @@ export class BasketballScene {
   updateHand(dt) {
     if (this.view === 'third') {
       // 캐릭터의 두 손 사이의 공 (people.js 가 자세를 잡은 뒤의 자리)
-      const p = this.hoopers.handBall();
+      const p = this.hoopers.handBall(this.hand.quaternion);
       this.hand.visible = !!p;
       this.aimArrow.visible = !!p && this.holding && this.aimYaw !== null;
       if (!p) return false;
@@ -566,6 +566,7 @@ export class BasketballScene {
       return false;
     }
     this.hand.visible = this.holding && this.hoopers.has;
+    this.hand.quaternion.identity();
     if (!this.hand.visible) {
       this.aimArrow.visible = false;
       return false;

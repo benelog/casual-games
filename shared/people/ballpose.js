@@ -4,7 +4,7 @@
 // ground and chest pass. No clip in the rig does any of it, so it is built here over the clip that plays.
 //
 // The ball's path is given in the person's own frame from where their shoulders are, so it suits every model's reach
-// (the rig's arms are short: 0.41 m shoulder to wrist). Each hand gets a place on the ball (a palm on its side, or the
+// (the arm lengths differ between rigs). Each hand gets a place on the ball (a palm on its side, or the
 // shooting palm under it) that gives where its wrist goes and how the hand lies; the arms go there by two-bone IK
 // (armpose.js ArmPose) and the hands are turned to lie on the ball (Hands). The ball then goes where the hands really
 // are: it never floats off a hand that cannot quite reach.
@@ -26,13 +26,11 @@ export const OPEN = -0.1;
 const CURL = OPEN;
 // men shoot one-handed, women the two-handed set shot
 export const oneHanded = (id) => !isWoman(id);
-// the shot, in seconds from the press: the dip (ball to the waist, knees bend), the ball up to the set point as the
-// jump starts, the top of the jump (the moment to let go), held on past it until LATE at the most; from letting go the
-// flick (the arm straightens and the ball rolls off the fingers) and the follow-through
-export const SHOT = { DIP: 0.22, SET: 0.5, TOP: 0.62, LATE: 1.0, FLICK: 0.09, FOLLOW: 0.42 };
+// TOP is the jump apex. The wrists finish the push just after it, at RELEASE.
+export const SHOT = { DIP: 0.2, SET: 0.54, TOP: 0.62, RELEASE: 0.66, FLICK: 0.06, FOLLOW: 0.42 };
 // the chest pass: the ball back to the chest, pushed out and let go at PUSH, the hands held out after it till FOLLOW
 export const PASS = { PULL: 0.12, PUSH: 0.28, FOLLOW: 0.6 };
-// catching a pass: the hands wait before the chest, `out` of the arm's length out towards the ball, turned to where
+// catching a pass: the hands wait before the chest, turned to where
 // it comes from (no further round than `yaw` to a side, `down` / `up` below and above level): the palms `back` rad
 // round behind the pocket, facing the ball, the fingers `point` rad up from forward and opened till they are bent
 // `bend` rad (armpose.js Hands.curlFor: read off the bones, the men's rest hand is bent further than the women's)
@@ -41,12 +39,17 @@ export const PASS = { PULL: 0.12, PUSH: 0.28, FOLLOW: 0.6 };
 // (Before, the hands lay on the two sides of the ball in the person's own frame wherever it came from and went out to
 // where it was, metres off: a ball from the left met the back of the left hand. Measured over two games, the palm of
 // the hand on the ball's side faced 135 degrees off it at the middle, the other hand's 26.)
-export const CATCH = { out: 0.55, back: 1.0, point: 1.3, yaw: 1.3, down: 0.6, up: 0.4, give: 0.15, bend: 0.55 };
+export const CATCH = { back: 0.78, point: 1.3, yaw: 1.3, down: 0.6, up: 0.4, give: 0.22, bend: 0.55 };
 // picking a ball up off the ground: bent down to it by DOWN, up with it at the chest by UP
 export const PICK = { DOWN: 0.4, UP: 0.9 };
-// how high the jump of the shot has the person at time t (m): up from 0.34 s, highest at the top (men jump, the
-// women's set shot is a little hop). Lift the person by it before pose()
-export const hopAt = (one, t) => (one ? 0.16 : 0.07) * bell((t - 0.34) / (2 * (SHOT.TOP - 0.34)));
+// Lift the person before pose(). The knees absorb the landing while the
+// arms finish the shot or start reaching for the next pass.
+const TAKEOFF = 0.34;
+const AIR_TIME = 2 * (SHOT.TOP - TAKEOFF);
+export const hopAt = (one, t) => (one ? 0.16 : 0.07) * bell((t - TAKEOFF) / AIR_TIME);
+// Ease into the crouch, extend through takeoff and reverse on landing.
+const crouch = u => u <= 0 || u >= 1 ? 0 : bell(u * u * (2 - u));
+const landing = t => 0.055 * crouch(1 - (t - TAKEOFF - AIR_TIME) / 0.26);
 
 export const dribblePeriod = sp => 0.6 - 0.12 * Math.min(1, sp / 6);
 
@@ -66,7 +69,7 @@ const DEG = Math.PI / 180;
 const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _m = new THREE.Matrix4();
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
-const _e = new THREE.Euler(), ONE = new THREE.Quaternion();
+const _e = new THREE.Euler();
 
 // ---------------------------------------------------------------- the ball
 function ballTexture() {
@@ -126,6 +129,23 @@ function blend(a, b, u) {
   qa.slerp(qb, u);
   return frame(a.W.clone().lerp(b.W, u), X.clone().applyQuaternion(qa), Y.clone().applyQuaternion(qa));
 }
+
+// Keep palm contact as the hand rolls from one grip to the next.
+function roll(B, a, b, u) {
+  const hand = blend(a, b, u);
+  hand.W.copy(B).addScaledVector(hand.n, -ON).addScaledVector(hand.h, -PALM);
+  return hand;
+}
+
+// Both hands continue forward after a push, palms angled down and out.
+function followThrough(hand, side, down, u) {
+  if (u <= 0) return hand;
+  const h = new THREE.Vector3(0, -Math.sin(down), Math.cos(down));
+  const n = new THREE.Vector3(side * 0.6, -0.8 * h.z, 0.8 * h.y);
+  const W = hand.W.clone().add(_a.set(side * 0.04, -0.02, 0.04));
+  return blend(hand, frame(W, h, n), u);
+}
+
 function basis(f, out) {
   _c.crossVectors(f.h, f.n);
   _m.makeBasis(f.h, f.n, _c);
@@ -161,20 +181,21 @@ export class BallForm {
       // one hand: down by the right hip, up the right side to over the right eye (the face stays clear under the
       // ball, the eyes on the rim); two hands: from the chest up before the chin, let go up and out
       dip: v(this.one ? rs * 0.09 : 0, Sy - 0.36, Sz + 0.22),
-      set: this.one ? v(rs * 0.12, Sy + 0.42, Sz + 0.15) : v(0, Sy + 0.1, Sz + 0.28),
-      top: v(0, Sy + 0.42, Sz + 0.38),               // two hands: where the ball leaves them
+      set: this.one ? v(rs * 0.12, Sy + 0.41, Sz + 0.23) : v(0, Sy + 0.1, Sz + 0.28),
+      top: v(0, Sy + 0.48, Sz + 0.42),               // two hands: where the ball leaves them
       pull: v(0, Sy - 0.25, Sz + 0.17),
-      push: v(0, Sy - 0.12, Sz + 0.5),
+      push: v(0, Sy - 0.08, Sz + 0.61),
       ground: v(0, R, Sz + 0.4),                     // a ball to pick up: before the feet
     };
     // one hand: the arm straight up and forward (a little in) at the release, the palm still under the back of the
     // ball as it rolls off the fingers; THETA: the palm's angle up from forward at the set point and there
     const dir = v(-rs * 0.1, 0.88, 0.46).normalize();
-    this.wTop = sr.clone().addScaledVector(dir, this.A * 0.96);
+    this.wTop = sr.clone().addScaledVector(dir, this.A * 1.09);
     this.fTop = Math.atan2(dir.y, dir.z);           // the forearm's angle up from forward
-    this.nSet = 78 * DEG; this.nTop = this.fTop - 45 * DEG;
+    this.nSet = 70 * DEG; this.nTop = this.fTop - 45 * DEG;
     this.K.top1 = this.under(null, this.nTop, this.wTop).ball;
-    this.eye = null;
+    // Keep the elbows below the wrists and slightly behind them at the chest.
+    this.restPoles = [0, 1].map(i => this.pole(i, 0.55, 1, -0.35));
     this.last = null;                                // the last frame's hands, for the arms coming down
     this.grab = null;                                // a catch's turn of the hands (reach)
     this.open = clamp(this.hands.curlFor(CATCH.bend), -0.6, OPEN);      // the fingers open for a ball on its way
@@ -202,21 +223,20 @@ export class BallForm {
   }
 
   // the hands out for a ball on its way: L where it is, T where it will come into the hands (the person's frame).
-  // Gives the pocket's middle (the ball itself once it is in it) and the hands round it; this.grab keeps the turn
+  // Keep the approach angle for the hands and shoulders until the ball settles.
   reach(L, T) {
-    const g = this.grab || (this.grab = { q: new THREE.Quaternion(), T: new THREE.Vector3(), d: new THREE.Vector3(0, 0, 1) });
+    const g = this.grab || (this.grab = { start: this.last, q: new THREE.Quaternion(), T: new THREE.Vector3(), d: new THREE.Vector3(0, 0, 1) });
     const dist = _a.copy(L).sub(T).length();
     if (dist > 0.04) g.d.copy(_a).divideScalar(dist);           // (nearer: as it came)
     const d = g.d;
-    g.q.setFromEuler(_e.set(-clamp(Math.asin(clamp(d.y, -1, 1)), -CATCH.down, CATCH.up), clamp(Math.atan2(d.x, d.z), -CATCH.yaw, CATCH.yaw), 0, 'YXZ'));
+    const yaw = clamp(Math.atan2(d.x, d.z), -CATCH.yaw, CATCH.yaw);
+    g.twist = 0.36 * yaw;
+    g.q.setFromEuler(_e.set(-clamp(Math.asin(clamp(d.y, -1, 1)), -CATCH.down, CATCH.up), yaw, 0, 'YXZ'));
     g.T.copy(T);
-    // (the pocket: on the ball's own line when it is near, on the hands' turned line while it is far -- the same
-    // line but for a ball from behind or from high up)
-    const out = CATCH.out * this.A;
-    const dir = _b.set(0, 0, 1).applyQuaternion(g.q).lerp(d, 1 - ease((dist - out) / (2 * out))).normalize();
-    const B = T.clone().addScaledVector(dir, Math.min(dist, out));
-    return { B, f: [this.side(B, 0, CATCH.back, CATCH.point, g.q), this.side(B, 1, CATCH.back, CATCH.point, g.q)],
-      curl: lerp(OPEN, this.open, ease((dist - out) / out)) };
+    // Meet the ball at the catch point. Chasing its last few centimetres pulled
+    // the wrists back at pass speed, before the ball was even in the hands.
+    return { f: [0, 1].map(i => this.side(T, i, CATCH.back, CATCH.point, g.q)),
+      curl: lerp(OPEN, this.open, ease(dist / this.A)) };
   }
 
   // the elbows: down and out, or (the shooting arm) forward and down under the ball
@@ -236,15 +256,19 @@ export class BallForm {
   // chest's hold point if not given), 'shot' (t: s since the
   // press, tr: when it was let go, null while held on), 'pick' (t: s into picking up the ball at `at`, world),
   // 'pass' (t: s into the chest pass), 'free' (the arms coming down: w going to 0)
+  // reach: progress from the previous pose to the catch (0..1)
   // w: how far the arms follow this (0..1) instead of the clip; fp: how far the view is in the person's eyes (player.js
   // cam.fp: the body is not drawn, and the ball is held before the eyes instead), eyeH: their eyes' height
   // Sets this.ball (world: the ball in the hands, null when it is not) and this.from (where it was last in them: where
   // a shot or a pass leaves the hands). A shot's jump is the caller's to make (hopAt), before this
-  pose(mode, { t = mode === 'hold' ? Infinity : 0, tr = null, w = 1, at = null, to = null, fp = 0, eyeH = 1.6 } = {}) {
+  pose(mode, { t = mode === 'hold' ? Infinity : 0, tr = null, w = 1, reach = 1, at = null, to = null, fp = 0, eyeH = 1.6 } = {}) {
     this.ball = null;
     if (!this.ok) return;
-    // (a catch's turn of the hands: kept from its last frame into the hold that follows at once, and no further)
-    if (mode !== 'catch' && !(mode === 'hold' && this.last && t < CATCH.give)) this.grab = null;
+    // A quick shot may start while the ball is still coming in to the chest.
+    if (this.grab && mode === 'hold') this.grab.elapsed = t;
+    const caught = mode === 'shot' ? (this.grab?.elapsed ?? 0) + t : t;
+    const settling = (mode === 'hold' || mode === 'shot') && caught < CATCH.give;
+    if (mode !== 'catch' && !settling) this.grab = null;
     this.arms.release();                        // (the collars as the clip has them, before the shoulders are read)
     const a = this.actor, h = a.holder;
     h.updateMatrixWorld(true);
@@ -254,31 +278,50 @@ export class BallForm {
       if (!this.last || w <= 0.001) { this.rest(); return; }
       ({ f, poles } = this.last);
       carry = false;
-    } else if (mode === 'hold' || mode === 'catch') {
-      if (mode === 'catch') ({ B, f, curl } = this.reach(h.worldToLocal(at.clone()), to ? h.worldToLocal(to.clone()) : K.hold));
-      else {
-        // (just caught: from where it came into the hands to the chest, the hands round from behind it to its sides)
-        const g = this.grab, u = g ? ease(t / CATCH.give) : 1;
-        B = g ? g.T.clone().lerp(K.hold, u) : K.hold.clone();
-        const q = g ? _q2.copy(g.q).slerp(ONE, u) : null, back = lerp(CATCH.back, 0.15, u), up = lerp(CATCH.point, 1.1, u);
-        f = [this.side(B, 0, back, up, q), this.side(B, 1, back, up, q)];
+    } else if (mode === 'catch') {
+      poles = this.restPoles;
+      ({ f, curl } = this.reach(h.worldToLocal(at.clone()), to ? h.worldToLocal(to.clone()) : K.hold));
+      const start = this.grab.start;
+      if (start) {
+        // Lower the hands in front of the face, keeping the elbows soft.
+        f = f.map((x, i) => {
+          const hand = blend(start.f[i], x, reach);
+          hand.W.z += 0.12 * 4 * reach * (1 - reach);
+          return hand;
+        });
+        poles = poles.map((p, i) => start.poles[i].clone().lerp(p, reach));
+        curl = lerp(CURL, curl, reach);
+        w *= lerp(start.w, 1, reach);
+      } else w *= reach;
+      st = { drop: tr === null ? 0 : landing(t), twist: this.grab.twist * reach };
+      carry = false;
+    } else if (mode === 'hold' || mode === 'shot') {
+      if (mode === 'shot') {
+        ({ B, f, poles, fpB, st, carry } = this.shot(t, tr));
+      } else {
+        B = K.hold.clone();
+        f = [0, 1].map(i => this.side(B, i, 0.15, 1.1));
+        poles = this.restPoles;
+        fpB = new THREE.Vector3(0, -0.3, 0.56);
       }
-      poles = [this.pole(0, 0.9, 1, -0.15), this.pole(1, 0.9, 1, -0.15)];
-      fpB = mode === 'hold' ? new THREE.Vector3(0, -0.3, 0.56) : null;
-      carry = mode === 'hold';
-    } else if (mode === 'shot') {
-      ({ B, f, poles, fpB, st, carry } = this.shot(t, tr));
+      if (this.grab) {
+        const g = this.grab, u = ease(caught / CATCH.give);
+        B.addScaledVector(_a.subVectors(g.T, K.hold), 1 - u);
+        f = f.map((x, i) => roll(B, this.side(B, i, CATCH.back, CATCH.point, g.q), x, u));
+        st = { ...st, twist: g.twist * (1 - u) };
+      }
     } else if (mode === 'pick') {
       const G0 = h.worldToLocal(at.clone()), dn = ease(t / PICK.DOWN), up = ease((t - PICK.DOWN) / (PICK.UP - PICK.DOWN));
       const k = dn * (1 - up);
-      st = { drop: 0.3 * k, lean: 1.25 * k, fwd: 0.03 * k };
+      // Sit back and shift towards the chosen ball so both arms can reach it.
+      st = { drop: 0.37 * k, lean: 1.29 * k, sway: 0.6 * G0.x * k, fwd: -0.1 * k };
       B = G0.clone().lerp(K.hold, up);
       const hu = lerp(-0.6, 1.1, up);
-      f = [this.side(B, 0, 0.1, hu), this.side(B, 1, 0.1, hu)];
-      poles = [this.pole(0, 0.8, 1, -0.3), this.pole(1, 0.8, 1, -0.3)];
+      f = [0, 1].map(i => this.side(B, i, lerp(0.1, 0.15, up), hu));
+      poles = this.restPoles.map((p, i) => this.pole(i, 0.8, 1, -0.3).lerp(p, up));
       carry = t > PICK.DOWN;
       corr = ease(up / 0.4);
-      w *= ease(t / 0.25);
+      w *= ease(t / PICK.DOWN);
     } else if (mode === 'pass') {
       ({ B, f, poles, st, carry } = this.passAt(t));
       fpB = null;
@@ -290,7 +333,7 @@ export class BallForm {
     for (let i = 0; i < 2; i++) this.arms.applyArm(i, W[i], poles[i].clone().applyQuaternion(hq).normalize(), w);
     const G2 = f.map((x) => ({ h: x.h.clone().applyQuaternion(hq), n: x.n.clone().applyQuaternion(hq) }));
     this.hands.grip(G2, w, curl * w);
-    this.last = { f, poles };
+    this.last = { f, poles, w };
     if (!B || !carry) return;
     const Bw = h.localToWorld(B.clone());
     // the ball goes with the hands that hold it (the shooting hand alone, once the guide hand is only at its side)
@@ -311,73 +354,50 @@ export class BallForm {
   // the shot at time t (tr: let go then, or null)
   shot(t, tr) {
     const K = this.K, one = this.one, rs = -this.sx;
-    const before = (u) => {
-      // the ball's path while held on: down to the waist, up to the set point, a little higher by the top of the jump
-      if (u < SHOT.DIP) return K.hold.clone().lerp(K.dip, ease(u / SHOT.DIP));
-      if (u < SHOT.SET) return K.dip.clone().lerp(K.set, ease((u - SHOT.DIP) / (SHOT.SET - SHOT.DIP)));
-      return K.set.clone().setY(K.set.y + 0.03 * ease((u - SHOT.SET) / (SHOT.TOP - SHOT.SET)));
-    };
-    const turn = (u) => ease((u - 0.04) / (SHOT.SET - 0.04));          // the shooting hand from the side to under the ball
-    // the knees: down before the jump (hopAt) and again on landing
-    const land = 0.34 + 2 * (SHOT.TOP - 0.34);
-    const st = { drop: (one ? 0.1 : 0.08) * bell(t / 0.36) + 0.06 * bell((t - land) / 0.25), lean: 0.06 * bell(t / 0.36) };
-    let B, f, poles, fpB, carry = true;
-    const k = tr === null ? -1 : (t - tr) / SHOT.FLICK;
-    // first person, from the eyes: down out of the view, then (one hand) up over the brow, only its underside in view as
-    // you look up at the rim, or (two hands) up before the chin
-    const fpAt = (u) => (u < SHOT.DIP ? _b.set(0, -0.3, 0.56).lerp(_c.set(0, -0.5, 0.48), ease(u / SHOT.DIP))
-      : _b.set(0, -0.5, 0.48).lerp(_c.set(one ? rs * 0.1 : 0, one ? 0.38 : -0.12, one ? 0.46 : 0.5), ease((u - SHOT.DIP) / (SHOT.SET - SHOT.DIP))));
+    const dip = ease(t / SHOT.DIP), lift = ease((t - SHOT.DIP) / (SHOT.SET - SHOT.DIP));
+    // Overlap lift and extension so the ball never stops at the set point.
+    const extend = SHOT.SET - 0.07;
+    const drive = ease((t - extend) / (SHOT.RELEASE - extend));
+    // The ball accelerates off the fingers while the wrists are already turning.
+    const flick = t - (SHOT.RELEASE - SHOT.FLICK);
+    const push = clamp(flick / SHOT.FLICK, 0, 1) ** 3;
+    const follow = ease(flick / 0.2);
+    const carry = tr === null || t <= tr;
+    const bend = crouch(t / TAKEOFF);
+    const st = { drop: (one ? 0.1 : 0.08) * bend + landing(t), lean: 0.06 * bend };
+    // Bring the ball around the chin, then extend through the release. Keep
+    // the guide elbow below the ball instead of swinging across the forehead.
+    const B = K.hold.clone().lerp(K.dip, dip).lerp(K.set, lift);
+    B.z += (one ? 0.09 : 0.04) * 4 * lift * (1 - lift);
+    B.lerp(one ? K.top1 : K.top, drive);
+    const fpB = new THREE.Vector3(0, -0.3, 0.56).lerp(_b.set(0, -0.5, 0.48), dip)
+      .lerp(_b.set(one ? rs * 0.1 : 0, one ? 0.38 : -0.12, one ? 0.46 : 0.5), lift)
+      .lerp(_b.set(one ? rs * 0.06 : 0, one ? 0.5 : 0.36, one ? 0.6 : 0.55), drive);
+    let f, poles;
     if (one) {
-      const pR = this.pole(1, 0.25, 0.55, 0.8), pL = this.pole(0, 0.9, 0.4, -0.1);
-      if (k < 0) {
-        B = before(t);
-        const u = turn(t);
-        f = [this.side(B, 0, 0.25, 1.25), blend(this.side(B, 1, 0.15, 1.1), this.under(B, this.nSet).f, u)];
-        poles = [pL, this.pole(1, 0.9, 1, -0.15).lerp(pR, u)];
-        fpB = fpAt(t).clone();
-      } else if (k < 1) {
-        // the flick: the arm straightens, the palm turns forward under the ball and it rolls up off the fingers
-        const B0 = before(tr), u0 = turn(tr), e = ease(k);
-        B = B0.clone().lerp(K.top1, e);
-        const sh = this.under(B, lerp(this.nSet, this.nTop, e)).f;
-        f = [this.side(B, 0, 0.25, 1.25), blend(this.side(B, 1, 0.15, 1.1), sh, lerp(u0, 1, ease(k * 2)))];
-        poles = [pL, pR];
-        fpB = fpAt(tr).clone().lerp(_c.set(rs * 0.06, 0.5, 0.6), e);
-        this._guide = f[0];
-      } else {
-        // gone: the arm stays up, the wrist folds over (the "gooseneck"), the guide hand stays where it was
-        const u = ease((t - tr - SHOT.FLICK) / 0.2);
-        f = [this._guide || this.side(K.top1, 0, 0.25, 1.25), this.under(null, lerp(this.nTop, this.nTop - 70 * DEG, u), this.wTop).f];
-        poles = [pL, pR];
-        carry = false;
-      }
+      const turn = ease((t - 0.08) / (SHOT.SET - 0.08));
+      poles = [this.restPoles[0].clone().lerp(this.pole(0, 0.5, 1, 0.65), lift),
+        this.restPoles[1].clone().lerp(this.pole(1, 0.14, 0.9, 0.7), lift)];
+      const guide = this.side(B, 0, lerp(0.15, 0.24, lift), lerp(1.1, 1.25, lift));
+      guide.W.x += this.sx * (0.018 * drive + 0.057 * follow);
+      guide.W.y -= 0.085 * drive ** 3 + 0.045 * follow;
+      const angle = lerp(this.nSet, this.nTop, drive);
+      const shot = this.under(B, angle).f;
+      const palm = roll(B, this.side(B, 1, 0.15, 1.1), shot, turn);
+      if (follow > 0) {
+        // Pivot at the wrist and move contact from the palm to the fingertips.
+        const tip = this.under(null, angle - 70 * DEG * follow, palm.W);
+        B.copy(tip.ball).addScaledVector(tip.f.h, 0.11 * push).addScaledVector(tip.f.n, 0.022 * push);
+        f = [guide, tip.f];
+      } else f = [guide, palm];
     } else {
-      const P = [this.pole(0, 0.75, 0.65, 0.1), this.pole(1, 0.75, 0.65, 0.1)];
-      const hands = (B, back, up) => [this.side(B, 0, back, up), this.side(B, 1, back, up)];
-      if (k < 0) {
-        B = before(t);
-        const u = ease((t - SHOT.DIP) / (SHOT.SET - SHOT.DIP));
-        f = hands(B, lerp(0.15, 0.45, u), lerp(1.1, 1.3, u));
-        poles = [this.pole(0, 0.9, 1, -0.15).lerp(P[0], u), this.pole(1, 0.9, 1, -0.15).lerp(P[1], u)];
-        fpB = fpAt(t).clone();
-      } else if (k < 1) {
-        const e = ease(k);
-        B = before(tr).lerp(K.top, e);
-        f = hands(B, lerp(0.45, 0.6, e), lerp(1.3, 0.85, e));
-        poles = P;
-        fpB = fpAt(tr).clone().lerp(_c.set(0, 0.36, 0.55), e);
-        this._two = f;
-      } else {
-        // the thumbs go down and the palms turn out after it
-        const u = ease((t - tr - SHOT.FLICK) / 0.2);
-        const f0 = this._two || hands(K.top, 0.6, 0.85);
-        f = f0.map((x, i) => {
-          const s = i === 0 ? this.sx : -this.sx;
-          return blend(x, frame(x.W.clone().add(_a.set(s * 0.03, -0.02, 0.04)), new THREE.Vector3(0, -0.35, 0.94).normalize(), new THREE.Vector3(s, -0.3, 0).normalize()), u);
-        });
-        poles = P;
-        carry = false;
-      }
+      poles = this.restPoles.map((p, i) => p.clone().lerp(this.pole(i, 0.38, 0.9, 0.4), lift));
+      f = [0, 1].map(i => {
+        const hand = this.side(B, i, 0.15 + 0.3 * lift + 0.15 * drive, 1.1 + 0.2 * lift - 0.45 * drive);
+        return followThrough(hand, i === 0 ? this.sx : -this.sx, 0.35, follow);
+      });
+      // Both hands push up and forward together, along the flight path.
+      B.add(_a.set(0, 0.11, 0.06).multiplyScalar(push));
     }
     return { B, f, poles, fpB, st, carry };
   }
@@ -386,24 +406,21 @@ export class BallForm {
   passAt(t) {
     const K = this.K;
     let B, carry = true;
-    const P = [this.pole(0, 0.85, 0.5, 0), this.pole(1, 0.85, 0.5, 0)];
-    const st = { lean: 0.14 * ease((t - PASS.PULL) / (PASS.PUSH - PASS.PULL)) * (1 - ease((t - PASS.PUSH) / 0.4)),
-      fwd: 0.07 * ease((t - PASS.PULL) / (PASS.PUSH - PASS.PULL)) * (1 - ease((t - PASS.PUSH) / 0.5)) };
+    const P = this.restPoles.map((p, i) => p.clone().lerp(this.pole(i, 0.85, 0.65, 0), ease(t / PASS.PUSH)));
+    const shift = ease((t - PASS.PULL) / (PASS.PUSH - PASS.PULL)) * (1 - ease((t - PASS.PUSH) / (PASS.FOLLOW - PASS.PUSH)));
+    const st = { lean: 0.14 * shift, fwd: 0.07 * shift };
     let f;
     if (t < PASS.PULL) {
       B = K.hold.clone().lerp(K.pull, ease(t / PASS.PULL));
       const u = ease(t / PASS.PULL);
       f = [this.side(B, 0, lerp(0.15, 0.55, u), lerp(1.1, 0.75, u)), this.side(B, 1, lerp(0.15, 0.55, u), lerp(1.1, 0.75, u))];
-    } else if (t < PASS.PUSH) {
+    } else if (t <= PASS.PUSH) {
       B = K.pull.clone().lerp(K.push, ease((t - PASS.PULL) / (PASS.PUSH - PASS.PULL)));
       f = [this.side(B, 0, 0.55, 0.75), this.side(B, 1, 0.55, 0.75)];
     } else {
       // let go: the arms out after it, the thumbs down
-      const u = ease((t - PASS.PUSH) / 0.15);
-      f = [0, 1].map((i) => {
-        const s = i === 0 ? this.sx : -this.sx, x = this.side(K.push, i, 0.55, 0.75);
-        return blend(x, frame(x.W.clone().add(_a.set(s * 0.04, -0.03, 0.05)), new THREE.Vector3(0, -0.2, 0.98).normalize(), new THREE.Vector3(s, -0.5, 0).normalize()), u);
-      });
+      const u = ease((t - PASS.PUSH) / 0.23);
+      f = [0, 1].map(i => followThrough(this.side(K.push, i, 0.55, 0.75), i === 0 ? this.sx : -this.sx, 0.2, u));
       carry = false;
     }
     return { B, f, poles: P, st, carry };
