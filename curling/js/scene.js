@@ -1,6 +1,7 @@
 // Three.js 컬링장 씬. 물리(physics.js)의 시트 위 스톤 자리를 받아 그린다.
 // 길이 단위는 미터이고 좌표계는 physics.js 와 같다 (버튼이 원점, 던지는 사람 쪽이 +z).
 // 화면 구석의 작은 창에는 하우스를 위에서 내려다본 모습을 함께 그린다.
+// 던지는 팀의 스킵·투구자·스위퍼는 people.js 가 세운다.
 // 사용한 오픈소스 에셋의 출처는 assets/CREDITS.md 참고.
 
 import * as THREE from 'three';
@@ -20,6 +21,7 @@ import {
 } from './physics.js';
 import { createRenderer, startLoop } from '../../shared/gpu.js';
 import { damp } from '../../shared/util.js';
+import { Crew } from './people.js';
 
 const ASSETS = new URL('../assets/', import.meta.url);
 const asset = (path) => new URL(path, ASSETS).href;
@@ -94,7 +96,7 @@ export class CurlingScene {
     this.fading = new Map(); // 빠진 스톤 id → 남은 시간
     this.sweep = 0; // 지금 쓰는 세기 (main.js 가 정한다)
     this.timeScale = TIME_SCALE; // ?debug 에서 시험할 때 더 빠르게 돌릴 수 있다
-    this.sweepPhase = 0;
+    this.crew = new Crew(this.scene, TEAM_COLORS); // 던지는 팀의 네 사람 (people.js)
     this.broom = null; // 스킵 브룸 x (없으면 null)
     this.aimTeam = 0;
     this.camLook = new THREE.Vector3(0, 0, 0);
@@ -122,6 +124,7 @@ export class CurlingScene {
       loadTexture(textures, 'textures/granite002a_color_512.jpg', { srgb: true }),
       loadTexture(textures, 'textures/granite002a_normal_gl_512.jpg'),
       loadTexture(textures, 'textures/granite002a_rough_512.jpg'),
+      this.crew.load(),
     ]);
 
     env.mapping = THREE.EquirectangularReflectionMapping;
@@ -135,6 +138,7 @@ export class CurlingScene {
     this.buildArena({ normalMap: iceNormal, roughnessMap: iceRough });
     this.buildStoneParts({ map: graniteMap, normalMap: graniteNormal, roughnessMap: graniteRough });
     this.buildMarkers();
+    this.crew.build();
     this.buildLights();
 
     this.last = performance.now();
@@ -322,23 +326,6 @@ export class CurlingScene {
     this.scene.add(this.spinArrow);
     this.spin = 1;
 
-    // 스위퍼의 브러시 두 개
-    const brushHead = new THREE.BoxGeometry(0.24, 0.035, 0.075).translate(0, 0.018, 0);
-    // 막대는 스위퍼가 서 있는 옆쪽(-x)으로 기운다. 오른쪽 브러시는 좌우를 뒤집어 쓴다
-    const brushPole = new THREE.CylinderGeometry(0.014, 0.014, 1.0, 8).translate(0, 0.5, 0).rotateZ(0.7);
-    const padMaterial = new THREE.MeshStandardMaterial({ color: 0x2b2f38, roughness: 0.9 });
-    const poleMaterial = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, metalness: 0.6, roughness: 0.35 });
-    this.brushes = [0, 1].map((i) => {
-      const group = new THREE.Group();
-      const pad = new THREE.Mesh(brushHead, padMaterial);
-      const stick = new THREE.Mesh(brushPole, poleMaterial);
-      stick.scale.x = i === 0 ? 1 : -1;
-      pad.castShadow = stick.castShadow = true;
-      group.add(pad, stick);
-      group.visible = false;
-      this.scene.add(group);
-      return group;
-    });
   }
 
   buildLights() {
@@ -410,6 +397,7 @@ export class CurlingScene {
     group.position.set(0, 0, RELEASE_Z);
     group.rotation.y = 0;
     this.setBroom(broom, spin);
+    this.crew.aim(team, broom);
   }
 
   /** 브룸 자리와 회전 방향. broom 이 null 이면 감춘다 */
@@ -419,6 +407,7 @@ export class CurlingScene {
     const visible = broom !== null;
     this.broomMarker.visible = this.guide.visible = this.spinArrow.visible = visible;
     if (!visible) return;
+    if (this.mode === 'aim') this.crew.aim(this.aimTeam, broom); // (스킵이 브룸을 들고 따라간다)
     this.broomMarker.position.set(broom, 0, 0);
     const m = new THREE.Matrix4();
     const zFrom = RELEASE_Z - 0.5;
@@ -444,6 +433,7 @@ export class CurlingScene {
     this.mode = 'run';
     this.cut = true; // 하우스 쪽 조준 화면에서 스톤 뒤로 장면을 바로 바꾼다
     this.syncStones();
+    if (sheet.shooter) this.crew.run(sheet.shooter);
     return new Promise((resolve) => {
       this.runDone = resolve;
     });
@@ -455,7 +445,12 @@ export class CurlingScene {
     this.setBroom(null);
     const aim = this.meshes.get('aim');
     if (aim) aim.visible = false;
-    for (const brush of this.brushes) brush.visible = false;
+    this.crew.house(mode);
+  }
+
+  /** 엔드 점수: team 이 점수를 냈다 (블랭크면 null). 던지던 팀의 스킵이 기뻐하거나 아쉬워한다 */
+  react(team) {
+    this.crew.react(team);
   }
 
   /** 포인터가 가리키는 얼음 위의 점 (못 찾으면 null) */
@@ -545,7 +540,8 @@ export class CurlingScene {
       this.syncStones();
       lively = true;
     }
-    if (this.updateBrushes(dt)) lively = casters = true;
+    const shooter = running ? this.sheet.shooter : null;
+    if (this.crew.update(dt, { shooter, sweep: this.sweep, timeScale: this.timeScale })) lively = casters = true;
     if (this.fadeStones(dt)) lively = true;
 
     const from = this.camera.position.clone();
@@ -562,27 +558,6 @@ export class CurlingScene {
     this.renderer.setViewport(0, 0, this.container.clientWidth, this.container.clientHeight);
     this.renderer.render(this.scene, this.camera);
     this.renderInset();
-  }
-
-  /** 던진 스톤 앞에서 쓰는 브러시. 쓰는 중이면 좌우로 빠르게 움직인다. 움직였으면 true */
-  updateBrushes(dt) {
-    const s = this.mode === 'run' ? this.sheet?.shooter : null;
-    const show = !!s && s.inPlay && s.moving;
-    for (const brush of this.brushes) brush.visible = show;
-    if (!show) return false;
-    this.sweepPhase += dt * (this.sweep > 0 ? 14 : 0);
-    const speed = Math.hypot(s.vx, s.vz) || 1;
-    const dx = s.vx / speed;
-    const dz = s.vz / speed;
-    const heading = Math.atan2(-dx, -dz);
-    this.brushes.forEach((brush, i) => {
-      const side = i === 0 ? -1 : 1;
-      const wobble = this.sweep > 0 ? Math.sin(this.sweepPhase + i * Math.PI) * 0.1 : 0;
-      const ahead = 0.42 + i * 0.22;
-      brush.position.set(s.x + dx * ahead - dz * (side * 0.1 + wobble), this.sweep > 0 ? 0 : 0.06, s.z + dz * ahead + dx * (side * 0.1 + wobble));
-      brush.rotation.set(0, heading, 0);
-    });
-    return true;
   }
 
   /** 빠진 스톤을 흐리게 하다가 감춘다. 흐려지는 중이면 true */

@@ -550,6 +550,7 @@ async function play(token) {
     const result = scoreEnd(sheet.inPlay);
     scene.setCounting(result.counting);
     const outcome = match.finishEnd(result);
+    scene.react(outcome.blank ? null : outcome.team);
     updateBoard();
     if (outcome.blank) {
       toast.show(t('blank'), 'big');

@@ -33,14 +33,18 @@ const DRACO = `https://cdn.jsdelivr.net/npm/three@0.${THREE.REVISION}.0/examples
 /** 이 저장소에 가져온 모델: 원래 게임에서의 이름과 옷차림 (characters.js PEOPLE · HERO). 다른 모델이 필요하면
  * yonsei-1997 의 web/public/assets/models/people/ 에서 같은 이름의 .glb 를 shared/assets/models/people/ 로 옮긴다 */
 export const PEOPLE = {
-  p01: { name: '승민', look: '게스 긴팔 티 · 연청바지' }, // 농구 1P
-  p03: { name: '동현', look: '남색 후드티' }, // 양궁 파란 선수
-  p04: { name: '성구', look: '연세 점퍼 · 블랙진' }, // 양궁 빨간 선수
+  p01: { name: '승민', look: '게스 긴팔 티 · 연청바지' }, // 농구 1P, 컬링 빨강 투구자
+  p02: { name: '성훈', look: '체크 남방 · 청바지' }, // 컬링 노랑 투구자
+  p03: { name: '동현', look: '남색 후드티' }, // 양궁 파란 선수, 컬링 빨강 스위퍼
+  p04: { name: '성구', look: '연세 점퍼 · 블랙진' }, // 양궁 빨간 선수, 컬링 빨강 스킵
   p05: { name: '민수', look: '줄무늬 티 · 진청바지' }, // 농구 패스해 주는 친구
   p06: { name: '준호', look: '콤비 재킷' }, // 포커 상대
   p08: { name: '교직원', look: '작업복 · 조끼' }, // 소코반 창고지기
-  p09: { name: '지은', look: '연세 티 · 연청바지' }, // 농구 2P, 양궁 시상대
+  p09: { name: '지은', look: '연세 티 · 연청바지' }, // 농구 2P, 양궁 시상대, 컬링 빨강 스위퍼
+  p10: { name: '지영', look: '분홍 니트 · 통바지' }, // 컬링 노랑 스위퍼
+  p12: { name: '수진', look: '크림색 맨투맨 · 블랙진' }, // 컬링 노랑 스위퍼
   p14: { name: '교직원', look: '검은 재킷 · 흰 블라우스' }, // 블랙잭 딜러
+  p16: { name: '정우', look: '초록 남방 · 면바지' }, // 컬링 노랑 스킵
 };
 export const WOMEN = new Set(['p09', 'p10', 'p11', 'p12', 'p13', 'p14', 'p15', 'p17']);
 export const isWoman = (id) => WOMEN.has(String(id));
@@ -257,7 +261,23 @@ export class People {
     if (!this.rigs.has(name)) {
       const kind = name.replace(/^rig-/, '');
       const files = [name, `games-${kind}`, ...(this.hoops ? [`hoops-${kind}`] : [])];
-      this.rigs.set(name, Promise.all(files.map((f) => load(`${f}.glb`))).then((gs) => gs.flatMap((g) => g.animations)));
+      this.rigs.set(
+        name,
+        Promise.all(files.map((f) => load(`${f}.glb`))).then((gs) => {
+          // 걷기·뛰기 클립이 땅 위를 가는 속도 (m/s, 리그 파일의 extras.speeds): 발이 미끄러지지 않게 재생 속도를 맞출 때
+          let speeds = {};
+          gs[0].scene.traverse((o) => {
+            if (typeof o.userData?.speeds === 'string') {
+              try {
+                speeds = JSON.parse(o.userData.speeds);
+              } catch {
+                // 읽지 못하면 속도 없이
+              }
+            }
+          });
+          return { clips: gs.flatMap((g) => g.animations), speeds };
+        }),
+      );
     }
     return this.rigs.get(name);
   }
@@ -292,8 +312,8 @@ export class People {
 
   async load(id) {
     const src = await this.model(id);
-    const clips = await this.rig(src.rig);
-    this.loaded.set(id, { src, clips });
+    const { clips, speeds } = await this.rig(src.rig);
+    this.loaded.set(id, { src, clips, speeds });
     return this.loaded.get(id);
   }
 
@@ -311,7 +331,7 @@ export class People {
   makeNow(id, { colors = null, material = null } = {}) {
     const ready = this.loaded.get(id);
     if (!ready) throw new Error(`person ${id}: not loaded`);
-    const { src, clips } = ready;
+    const { src, clips, speeds } = ready;
     const root = skeletonClone(src.scene);
     let mesh = null;
     root.traverse((o) => {
@@ -331,6 +351,7 @@ export class People {
     holder.name = `person-${id}`;
     holder.add(root);
     const actor = new Actor(id, holder, root, mesh, clips);
+    actor.speeds = speeds; // { walk: 1.35, run: 4.48, … } m/s
     actor.update(0); // 첫 자세 (IK 가 어깨 자리를 재려면 클립의 자세가 들어가 있어야 한다)
     return actor;
   }
