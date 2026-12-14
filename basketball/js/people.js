@@ -198,6 +198,10 @@ export class Hoopers {
       // 조준하는 쪽으로 몸을 돌린다 (yaw 가 + 면 오른쪽: physics.launch 와 같이)
       a.holder.rotation.y = Math.atan2(this.toHoop.x, this.toHoop.z) - (sh.mode === 'shot' ? sh.yaw : this.yaw);
       const form = sh.form;
+      // 공이 손을 떠난 뒤 패스가 먼저 오면 팔로스루를 끊고 받는다. (받는 순간 동작 시간이 처음으로 돌아가므로,
+      // 슛 상태로 남아 있으면 슛 동작을 처음부터 한 번 더 했다)
+      const incoming = this.has || (this.pass && this.pass.T - this.pass.t < CATCH_LEAD);
+      if (sh.mode === 'shot' && sh.tr !== null && incoming) sh.mode = 'free';
       if (sh.mode === 'shot') {
         a.holder.position.y = hopAt(form.one, sh.t);
         if (sh.tr === null && sh.t >= SHOT.TOP) sh.tr = sh.t;
