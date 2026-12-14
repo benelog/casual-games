@@ -3,13 +3,13 @@
 // 사용한 오픈소스 에셋의 출처는 assets/CREDITS.md 참고.
 
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { createRenderer, startLoop } from '../../shared/gpu.js';
 import { showCardZoom, hideCardZoom, pickCard, isFaceUp } from '../../shared/card-zoom.js';
 import { cardId } from './cards.js';
 import { formatNumber } from '../../shared/i18n.js';
 import { t } from './i18n.js';
+import { People } from '../../shared/people/people.js';
 
 // 카드·칩·텍스처·캐릭터는 포커와 같은 파일이라 shared/assets 에 둔다
 const ASSETS = new URL('../../shared/assets/', import.meta.url);
@@ -21,7 +21,10 @@ const CARD_Y = 0.012;
 const TABLE_R = 6; // 반달 테이블 반지름
 const TABLE_Z = -3; // 딜러 쪽 직선 가장자리. 원의 중심이기도 하다
 const FLOOR_Y = -3;
-const DEALER_HEIGHT = 5.3;
+// 딜러: 「신촌 캠퍼스 1997」의 교직원(검은 재킷·흰 블라우스). 테이블 높이(3) ≈ 0.75m 이면 1m = 4 지만,
+// 서 있는 딜러의 머리가 화면 위로 나가지 않도록 조금 줄인다
+const DEALER = 'p14';
+const DEALER_SCALE = 3.5;
 const CHIP_R = 0.2;
 const CHIP_H = 0.05;
 const MAX_HANDS = 4;
@@ -185,7 +188,6 @@ export class TableScene {
 
   async load() {
     const textures = new THREE.TextureLoader();
-    const gltf = new GLTFLoader();
     const cardFiles = [];
     for (let suit = 0; suit < 4; suit++) {
       for (let rank = 2; rank <= 14; rank++) cardFiles.push({ rank, suit });
@@ -197,7 +199,7 @@ export class TableScene {
       loadPbr(textures, 'brown_leather', 'albedo', 14, 1),
       loadPbr(textures, 'dark_wood', 'diff', 1, 1),
       loadPbr(textures, 'dark_wood', 'diff', 10, 10),
-      gltf.loadAsync(asset('models/BusinessMan.glb')),
+      new People().make(DEALER),
       loadImage(asset('cards/back.png')),
       Promise.all(DENOMS.map((d) => loadImage(asset(`chips/${d.image}.png`)))),
       Promise.all(cardFiles.map((card) => loadImage(asset(cardFile(card))))),
@@ -349,45 +351,18 @@ export class TableScene {
     return plane;
   }
 
-  buildDealer(gltf) {
-    const model = gltf.scene;
-    const box = new THREE.Box3().setFromObject(model);
-    const scale = DEALER_HEIGHT / (box.max.y - box.min.y);
-    model.scale.setScalar(scale);
-    model.position.set(0, FLOOR_Y - box.min.y * scale, -4.6);
-    model.traverse((o) => {
-      if (o.isMesh) o.castShadow = true;
-    });
-    this.scene.add(model);
-
-    this.mixer = new THREE.AnimationMixer(model);
-    this.actions = {};
-    for (const clip of gltf.animations) {
-      const name = clip.name.split('|').pop(); // 'CharacterArmature|Idle' -> 'Idle'
-      const action = this.mixer.clipAction(clip);
-      if (name !== 'Idle') {
-        action.loop = THREE.LoopOnce;
-        action.clampWhenFinished = true;
-      }
-      this.actions[name] = action;
-    }
-    this.mixer.addEventListener('finished', () => this.playAction('Idle'));
-    this.playAction('Idle');
-  }
-
-  playAction(name) {
-    const next = this.actions[name];
-    if (!next) return;
-    if (next === this.activeAction && next.loop !== THREE.LoopOnce) return;
-    if (this.activeAction && this.activeAction !== next) this.activeAction.fadeOut(0.3);
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).fadeIn(0.3).play();
-    this.activeAction = next;
+  buildDealer(actor) {
+    this.dealer = actor;
+    actor.holder.scale.setScalar(DEALER_SCALE);
+    actor.holder.position.set(0, FLOOR_Y, -4.6);
+    this.scene.add(actor.holder);
   }
 
   /** mood: 'neutral' | 'hello' | 'act' | 'happy' | 'sad' */
   setMood(mood) {
-    const clips = { neutral: 'Idle', hello: 'Wave', act: 'Interact', happy: 'Wave', sad: 'HitRecieve' };
-    this.playAction(clips[mood]);
+    const gesture = { hello: 'emote-yes', act: 'interact-right', happy: 'cheer', sad: 'emote-no' }[mood];
+    if (gesture) this.dealer?.play(gesture, { once: true });
+    else this.dealer?.play('idle');
   }
 
   buildCardAssets(backImage) {
@@ -516,7 +491,7 @@ export class TableScene {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     // 딜러가 가만히 숨만 쉬는 동안은 천천히 그려도 된다
-    const lively = this.tweens.size > 0 || (this.activeAction !== this.actions?.Idle && !!this.activeAction?.isRunning());
+    const lively = this.tweens.size > 0 || !!this.dealer?.busy;
     for (const t of this.tweens) {
       t.elapsed += dt * 1000;
       const k = Math.min(1, t.elapsed / t.duration);
@@ -526,7 +501,7 @@ export class TableScene {
         t.resolve();
       }
     }
-    this.mixer?.update(dt);
+    this.dealer?.update(dt);
     if (this.loop.due(now, lively)) this.renderer.render(this.scene, this.camera);
     this.updateLabels();
   }

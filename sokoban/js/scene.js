@@ -1,27 +1,29 @@
 // Three.js 소코반 씬. 게임 상태(game.js)와 사건을 받아 그리기만 하고 규칙은 건드리지 않는다.
 // 지도 칸 (x, y) 는 월드 좌표 (x, 0, y) 방향에 놓인다 (three.js 는 y 가 위쪽). 판 가운데가 원점이고 한 칸이 1 단위다.
 // 카메라는 남쪽 위에서 비스듬히 내려다보므로 지도의 위쪽이 화면 안쪽이 된다.
-// 모델은 Kenney 와 Quaternius 의 CC0 에셋이다 (assets/CREDITS.md).
+// 판과 상자는 Kenney 의 CC0 에셋이고, 창고지기는 「신촌 캠퍼스 1997」의 작업복 차림 교직원이다
+// (shared/people, assets/CREDITS.md).
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createRenderer, startLoop } from '../../shared/gpu.js';
 import { DIRS } from './game.js';
 import { damp } from '../../shared/util.js';
+import { People } from '../../shared/people/people.js';
 
 const asset = (path) => new URL(`../assets/${path}`, import.meta.url).href;
 
 const MODELS = {
   floor: 'mini-dungeon/floor',
   wall: 'mini-dungeon/wall',
-  character: 'quaternius/Worker',
   crate: 'platformer-kit/crate',
   crateDone: 'platformer-kit/crate-item', // 목표에 놓인 상자
 };
 
 const WALL_HEIGHT = 0.5; // 뒤 칸을 가리지 않도록 원본(1.1)보다 낮춘다
 const CRATE_SIZE = 0.84;
-const CHARACTER_HEIGHT = 1.5;
+const CHARACTER = 'p08'; // 노란 작업복·조끼
+const CHARACTER_HEIGHT = 1.5; // 칸 단위. 실제 비율보다 조금 크게 그려 작은 화면에서도 보이게 한다
 const MIN_VIEW = { W: 7, H: 7 }; // 카메라를 맞출 때 판을 적어도 이 크기로 친다
 const POLAR = 0.5; // 수직에서 기운 각도(라디안)
 const SPEED = 7.5; // 칸/초. 밀려 있으면 더 빨리 따라잡는다
@@ -84,7 +86,10 @@ export class SokobanScene {
   async load() {
     const loader = new GLTFLoader();
     const names = Object.keys(MODELS);
-    const gltfs = await Promise.all(names.map((name) => loader.loadAsync(asset(`models/${MODELS[name]}.glb`))));
+    const [character, ...gltfs] = await Promise.all([
+      new People().make(CHARACTER),
+      ...names.map((name) => loader.loadAsync(asset(`models/${MODELS[name]}.glb`))),
+    ]);
     names.forEach((name, i) => {
       const root = gltfs[i].scene;
       root.traverse((o) => {
@@ -92,7 +97,7 @@ export class SokobanScene {
       });
       this.templates[name] = root;
     });
-    this.buildCharacter(gltfs[names.indexOf('character')]);
+    this.buildCharacter(character);
     this.buildShared();
     this.last = performance.now();
     this.loop = startLoop(this.renderer, this);
@@ -104,43 +109,20 @@ export class SokobanScene {
     return size / (box.max[axis] - box.min[axis]);
   }
 
-  buildCharacter(gltf) {
-    const model = gltf.scene;
-    model.scale.setScalar(this.fitScale(model, CHARACTER_HEIGHT));
-    model.traverse((o) => {
-      if (!o.isMesh) return;
-      o.frustumCulled = false; // 뼈대로 움직이는 모델은 경계 상자가 맞지 않는다
-      // 비칠 환경이 없는 장면이라 금속성이 남아 있으면 색이 어둡게 죽는다. 작게 보여도 눈에 띄도록 색도 조금 밝힌다
-      for (const material of [o.material].flat()) {
-        material.metalness = 0;
-        material.color.multiplyScalar(1.5);
-      }
-    });
+  buildCharacter(actor) {
+    this.actor = actor;
+    actor.holder.scale.setScalar(CHARACTER_HEIGHT / 1.765);
     this.character = new THREE.Group();
-    this.character.add(model);
-    this.characterModel = model;
-    this.characterBase = new THREE.Vector3(); // 부딪침·뜀을 뺀 자리
+    this.character.add(actor.holder);
+    this.characterBase = new THREE.Vector3(); // 부딪침을 뺀 자리
     this.characterTarget = new THREE.Vector3();
     this.heading = 0; // 바라보는 각도(라디안). 0 이 화면 앞쪽(남쪽)
     this.lunge = new THREE.Vector3(); // 막혔을 때 살짝 부딪치는 움직임
-
-    this.mixer = new THREE.AnimationMixer(model);
-    this.actions = {};
-    for (const clip of gltf.animations) {
-      const name = clip.name.split('|').pop(); // 'CharacterArmature|Idle' -> 'Idle'
-      this.actions[name] = this.mixer.clipAction(clip);
-    }
-    this.currentAction = null;
-    this.play('Idle');
   }
 
-  /** 캐릭터 동작을 부드럽게 바꾼다. 모델에 없는 동작이면 그대로 둔다 */
-  play(name) {
-    const next = this.actions[name];
-    if (!next || next === this.currentAction) return;
-    next.reset().fadeIn(0.12).play();
-    this.currentAction?.fadeOut(0.12);
-    this.currentAction = next;
+  /** 캐릭터 동작을 바꾼다. 같은 동작이면 그대로 둔다 */
+  play(name, options) {
+    this.actor.play(name, options);
   }
 
   /** 레벨이 바뀌어도 그대로 쓰는 도형·재질 */
@@ -364,6 +346,7 @@ export class SokobanScene {
     this.celebrating = 0;
     this.zoomTarget = 0.93;
     this.face('down');
+    this.play('jump', { once: true, then: 'dance', fade: 0.15 }); // 두 팔 들고 뛰고, 그다음 춤
     for (const crate of this.crates) {
       this.burst(crate.group.position.clone().setY(CRATE_SIZE), 22, { speed: 3, up: 5, life: 1.5 });
     }
@@ -434,11 +417,10 @@ export class SokobanScene {
     if (this.pendingCelebration && !moving) this.celebrate();
     if (this.celebrating >= 0) {
       this.celebrating += dt;
-      this.play('Wave');
-      this.character.position.y = Math.abs(Math.sin(this.celebrating * 8)) * 0.22 * Math.max(0, 1 - this.celebrating / 2.2);
     } else {
-      this.character.position.y = 0;
-      this.play(arrived ? 'Idle' : 'Run');
+      // 상자를 밀며 갈 때는 미는 동작, 그냥 갈 때는 뛰기
+      const pushing = !arrived && this.crates.some((c) => c.arriving);
+      this.play(arrived ? 'idle' : pushing ? 'push' : 'run', { fade: 0.12, speed: pushing ? 2 : 1 });
     }
 
     // 빈 목표는 깜빡여 눈에 띄게, 상자가 놓이면 상자에 가려진다
@@ -524,7 +506,7 @@ export class SokobanScene {
       this.updateParticles(dt);
       if (this.particles.length) lively = true;
     }
-    this.mixer?.update(dt);
+    this.actor?.update(dt);
     this.zoom += (this.zoomTarget - this.zoom) * damp(5, dt);
     this.placeCamera();
     // 서 있는 캐릭터도 조금씩 움직이므로 그림자는 그릴 때마다 맞춘다

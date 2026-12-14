@@ -9,12 +9,14 @@ export { browserStorage };
 export const BEST_KEY = 'casual-games.basketball.best.v1';
 export const SETTINGS_KEY = 'casual-games.basketball.settings.v1';
 export const SOLO_MODES = MODES.filter((mode) => mode !== 'versus');
-export const DEFAULT_SETTINGS = { mode: 'time' };
+export const VIEWS = ['third', 'first']; // 3인칭(내 캐릭터의 어깨 뒤), 1인칭(내 눈)
+export const DEFAULT_SETTINGS = { mode: 'time', view: 'third' };
 
 export function validateSettings(data) {
   if (!data || typeof data !== 'object') return { ...DEFAULT_SETTINGS };
   return {
     mode: MODES.includes(data.mode) ? data.mode : DEFAULT_SETTINGS.mode,
+    view: VIEWS.includes(data.view) ? data.view : DEFAULT_SETTINGS.view,
   };
 }
 

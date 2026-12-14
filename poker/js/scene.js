@@ -9,6 +9,7 @@ import { showCardZoom, hideCardZoom, pickCard, isFaceUp } from '../../shared/car
 import { cardId } from './cards.js';
 import { formatNumber } from '../../shared/i18n.js';
 import { t } from './i18n.js';
+import { People } from '../../shared/people/people.js';
 
 const ASSETS = new URL('../assets/', import.meta.url);
 const asset = (path) => new URL(path, ASSETS).href;
@@ -22,7 +23,13 @@ const CARD_Y = 0.012;
 const TABLE_R = 4;
 const TABLE_STRETCH = 1.55; // x 방향으로 늘려 타원형으로
 const FLOOR_Y = -3;
-const OPPONENT_HEIGHT = 5.3;
+// 상대: 「신촌 캠퍼스 1997」의 준호(콤비 재킷). 테이블 높이(3) ≈ 0.75m 이므로 1m = 4
+const OPPONENT = 'p06';
+const UNIT = 4;
+const OPPONENT_Z = -5.3; // 의자에 앉은 상대의 발 자리
+// 의자를 조금 높게(25cm) 둔다: 보통 높이면 내려다보는 카메라에서 테이블 가장자리에 가슴까지 가린다.
+// 발과 의자 다리는 테이블에 가려 보이지 않는다
+const SEAT_LIFT = 1;
 const DECK_HEIGHT = 0.22;
 const CHIP_R = 0.2;
 const CHIP_H = 0.05;
@@ -183,7 +190,7 @@ export class TableScene {
       loadPbr(textures, 'brown_leather', 'albedo', 14, 1),
       loadPbr(textures, 'dark_wood', 'diff', 3, 1),
       loadPbr(textures, 'dark_wood', 'diff', 10, 10),
-      gltf.loadAsync(sharedAsset('models/BusinessMan.glb')),
+      new People().make(OPPONENT),
       gltf.loadAsync(asset('models/dining_chair_02/dining_chair_02_1k.gltf')),
       loadImage(sharedAsset('cards/back.png')),
       Promise.all(DENOMS.map((d) => loadImage(sharedAsset(`chips/${d.image}.png`)))),
@@ -201,7 +208,7 @@ export class TableScene {
 
     this.buildLights();
     this.buildRoom({ felt, leather, wood, floorWood }, chair.scene);
-    this.buildOpponent(opponent);
+    this.buildOpponent(opponent, chair.scene);
     this.buildCardAssets(backImage);
     this.buildChipAssets(chipImages);
     this.buildDealerButton();
@@ -294,47 +301,34 @@ export class TableScene {
     }
   }
 
-  buildOpponent(gltf) {
-    const model = gltf.scene;
-    const box = new THREE.Box3().setFromObject(model);
-    const scale = OPPONENT_HEIGHT / (box.max.y - box.min.y);
-    model.scale.setScalar(scale);
-    model.position.set(0, FLOOR_Y - box.min.y * scale, -5.6);
-    model.traverse((o) => {
-      if (o.isMesh) o.castShadow = true;
+  /** 상대는 테이블 맞은편 의자에 앉아 있다. 손짓은 앉은 다리 위에 윗몸만 얹는다 (People.blend) */
+  buildOpponent(actor, chairModel) {
+    this.opponent = actor;
+    actor.holder.scale.setScalar(UNIT);
+    actor.holder.position.set(0, FLOOR_Y + SEAT_LIFT, OPPONENT_Z);
+    this.scene.add(actor.holder);
+    const chair = chairModel.clone();
+    chair.scale.setScalar(UNIT);
+    chair.position.set(0, FLOOR_Y + SEAT_LIFT, OPPONENT_Z - 1.35);
+    chair.traverse((o) => {
+      if (o.isMesh) o.castShadow = o.receiveShadow = true;
     });
-    this.scene.add(model);
-
-    this.mixer = new THREE.AnimationMixer(model);
-    this.actions = {};
-    for (const clip of gltf.animations) {
-      const name = clip.name.split('|').pop(); // 'CharacterArmature|Idle' -> 'Idle'
-      const action = this.mixer.clipAction(clip);
-      if (name !== 'Idle') {
-        action.loop = THREE.LoopOnce;
-        action.clampWhenFinished = true;
-      }
-      this.actions[name] = action;
-    }
-    this.mixer.addEventListener('finished', (e) => {
-      if (e.action !== this.actions.Death) this.playAction('Idle');
-    });
-    this.playAction('Idle');
-  }
-
-  playAction(name) {
-    const next = this.actions[name];
-    if (!next) return;
-    if (next === this.activeAction && next.loop !== THREE.LoopOnce) return;
-    if (this.activeAction && this.activeAction !== next) this.activeAction.fadeOut(0.3);
-    next.reset().setEffectiveTimeScale(1).setEffectiveWeight(1).fadeIn(0.3).play();
-    this.activeAction = next;
+    this.scene.add(chair);
+    actor.play('sit', { fade: 0 });
   }
 
   /** mood: 'neutral' | 'hello' | 'act' | 'happy' | 'sad' | 'dead' */
   setMood(mood) {
-    const clips = { neutral: 'Idle', hello: 'Wave', act: 'Interact', happy: 'Wave', sad: 'HitRecieve', dead: 'Death' };
-    this.playAction(clips[mood]);
+    const a = this.opponent;
+    if (!a) return;
+    const gesture = { hello: 'emote-yes', act: 'interact-right', happy: 'cheer', sad: 'emote-no', dead: 'death' }[mood];
+    if (!gesture) {
+      a.play('sit');
+      return;
+    }
+    // 다 잃었을 때는 쓰러지기의 앞부분만: 의자에 앉은 채 두 팔을 내던지고 젖혀진 채로 멈춘다
+    if (mood === 'dead') a.play(a.blend('sit', gesture, { until: 0.8 }), { hold: true });
+    else a.play(a.blend('sit', gesture), { once: true, then: 'sit' });
   }
 
   buildCardAssets(backImage) {
@@ -441,7 +435,7 @@ export class TableScene {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     // 딜러가 가만히 숨만 쉬는 동안은 천천히 그려도 된다
-    const lively = this.tweens.size > 0 || (this.activeAction !== this.actions?.Idle && !!this.activeAction?.isRunning());
+    const lively = this.tweens.size > 0 || !!this.opponent?.busy;
     for (const t of this.tweens) {
       t.elapsed += dt * 1000;
       const k = Math.min(1, t.elapsed / t.duration);
@@ -451,7 +445,7 @@ export class TableScene {
         t.resolve();
       }
     }
-    this.mixer?.update(dt);
+    this.opponent?.update(dt);
     if (this.loop.due(now, lively)) this.renderer.render(this.scene, this.camera);
     this.updateLabels();
   }

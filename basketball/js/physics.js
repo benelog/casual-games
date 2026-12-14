@@ -93,13 +93,14 @@ export function swipeToShot(dx, dy, height) {
 
 /**
  * 서 있는 자리(distance, angle)에서 세기 power(0~1)·방향 yaw 로 던진 공의 처음 상태.
+ * from: 공이 손을 떠나는 자리 (3인칭에서 캐릭터가 뛰어올라 놓는 자리). 어디서 놓든 세기 50% 가 알맞은 세기다
  */
-export function launch(distance, angle, { power, yaw = 0 }) {
-  const from = releasePoint(distance, angle);
+export function launch(distance, angle, { power, yaw = 0 }, from = releasePoint(distance, angle)) {
   const d = Math.hypot(from.x, from.z);
   const elevation = launchElevation(d, RIM_Y - from.y);
   const speed = idealSpeed(d, RIM_Y - from.y, elevation) * (SPEED_LOW + SPEED_SPAN * clamp(power, 0, 1));
-  const heading = Math.atan2(-from.x, -from.z) + yaw; // 수평으로 향하는 방향 (x = sin, z = cos)
+  // 수평으로 향하는 방향 (x = sin, z = cos). yaw 가 + 면 던지는 사람이 보기에 오른쪽(골대를 보는 방향에서 시계 방향)
+  const heading = Math.atan2(-from.x, -from.z) - yaw;
   const h = speed * Math.cos(elevation);
   const vx = h * Math.sin(heading);
   const vz = h * Math.cos(heading);

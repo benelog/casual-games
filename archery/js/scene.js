@@ -4,16 +4,22 @@
 // 사용한 오픈소스 에셋의 출처는 assets/CREDITS.md 참고.
 
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { createRenderer, startLoop } from '../../shared/gpu.js';
 import { FACE_RADIUS, RING_WIDTH, X_RADIUS, DISTANCE } from './target.js';
+import { People } from '../../shared/people/people.js';
+import { Clap } from '../../shared/people/clap.js';
 
 const ASSETS = new URL('../assets/', import.meta.url);
 const asset = (path) => new URL(path, ASSETS).href;
 
 export const PLAYER_COLORS = [0xd8362c, 0x2d6fd1];
+// 선수: 「신촌 캠퍼스 1997」의 사람들 (shared/people). 두 선수는 점퍼·후드티를 편 색으로 바꿔 입는다
+const LOOKS = [
+  { id: 'p04', top: 'Purple' }, // 성구: 연세 점퍼
+  { id: 'p03', top: 'Purple' }, // 동현: 후드티
+  { id: 'p09', top: null }, // 지은: 연세 티 (시상대 동메달)
+];
 const LANES = [-1.6, 1.6]; // 레인(과녁)의 x 위치
 const TARGET_Z = -DISTANCE;
 const CENTER_Y = 1.3; // 과녁 중심 높이
@@ -158,7 +164,7 @@ export class ArcheryScene {
 
     this.tweens = new Set();
     this.arrows = [];
-    this.mixers = [];
+    this.actors = [];
     this.flags = [];
     this.wind = { x: 0, y: 0 };
     this.time = 0;
@@ -181,16 +187,14 @@ export class ArcheryScene {
 
   async load() {
     const textures = new THREE.TextureLoader();
-    const gltf = new GLTFLoader();
-    const [env, background, grass, grassNormal, grassRough, man, man2, man3] = await Promise.all([
+    this.people = new People();
+    const [env, background, grass, grassNormal, grassRough] = await Promise.all([
       new RGBELoader().loadAsync(asset('hdri/orlando_stadium_1k.hdr')),
       textures.loadAsync(asset('hdri/orlando_stadium_4k.jpg')),
       loadTexture(textures, 'textures/Grass005_color.jpg', { srgb: true, repeat: 220 }),
       loadTexture(textures, 'textures/Grass005_normal.jpg', { repeat: 220 }),
       loadTexture(textures, 'textures/Grass005_roughness.jpg', { repeat: 220 }),
-      gltf.loadAsync(asset('models/Man.glb')),
-      gltf.loadAsync(asset('models/Man2.glb')),
-      gltf.loadAsync(asset('models/ManLongSleeves.glb')),
+      this.people.preload(LOOKS.map((look) => look.id)),
     ]);
 
     env.mapping = THREE.EquirectangularReflectionMapping;
@@ -209,7 +213,6 @@ export class ArcheryScene {
     this.buildBackdrop();
     this.buildReticle();
     this.buildArrowParts();
-    this.models = [man, man2, man3];
     this.buildArchers();
     this.buildPodium();
 
@@ -520,56 +523,40 @@ export class ArcheryScene {
 
   // ---------- 선수 · 시상대 ----------
 
-  /** 모델을 복제하고 키를 맞춘다. shirt 를 주면 셔츠 색을 바꾼다 */
+  /** LOOKS[index] 의 사람을 세운다. shirt 를 주면 윗옷 색을 바꾼다. 돌려주는 그룹의 userData.actor 가 사람 */
   makePerson(index, { shirt = null } = {}) {
-    const source = this.models[index];
-    const model = SkeletonUtils.clone(source.scene);
-    model.traverse((o) => {
-      if (!o.isMesh) return;
-      o.castShadow = true;
-      o.material = o.material.clone();
-      if (shirt !== null && /^Shirt/.test(o.material.name)) o.material.color.setHex(shirt).multiplyScalar(0.55);
-    });
-    // 스킨 메시의 경계 상자는 뼈 위치로 계산하므로 뼈의 월드 행렬부터 갱신한다
-    model.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(model, true);
-    const scale = 1.75 / (box.max.y - box.min.y);
-    model.scale.setScalar(scale);
-    const person = new THREE.Group();
-    model.position.y = -box.min.y * scale;
-    person.add(model);
-
-    const mixer = new THREE.AnimationMixer(model);
-    const actions = {};
-    for (const clip of source.animations) {
-      const name = clip.name.split('|').pop().replace(/^(Man|Female)_/, ''); // 'HumanArmature|Man_Idle' -> 'Idle'
-      actions[name] = mixer.clipAction(clip);
-    }
-    person.userData = { mixer, actions, model, active: null };
-    this.mixers.push(mixer);
-    this.play(person, 'Idle', { offset: Math.random() * 3 });
+    const look = LOOKS[index];
+    const colors = shirt !== null && look.top ? { [`${look.top}/top`]: new THREE.Color(shirt).multiplyScalar(0.8) } : null;
+    const actor = this.people.makeNow(look.id, { colors });
+    const person = actor.holder;
+    person.userData = { actor, clap: null };
+    this.actors.push(person);
+    actor.play('idle', { fade: 0, offset: Math.random() * 3 });
     return person;
   }
 
+  /** 동작: 'idle', 'jump'(두 팔 들고 점프), 'clap'(박수, IK) 또는 리그의 다른 동작 */
   play(person, name, { once = false, offset = 0 } = {}) {
     const data = person.userData;
-    const next = data.actions[name];
-    if (!next) return;
-    next.reset();
-    next.loop = once ? THREE.LoopOnce : THREE.LoopRepeat;
-    next.clampWhenFinished = once;
-    next.time = offset;
-    if (data.active && data.active !== next) data.active.crossFadeTo(next, 0.3, false);
-    next.play();
-    data.active = next;
-    if (once) {
-      const back = (e) => {
-        if (e.action !== next) return;
-        data.mixer.removeEventListener('finished', back);
-        this.play(person, 'Idle');
-      };
-      data.mixer.addEventListener('finished', back);
+    if (data.clap) data.clap.rest();
+    data.clap = null;
+    if (name === 'clap') {
+      data.actor.play('idle');
+      data.clap = new Clap(data.actor);
+      data.clapAt = this.time + Math.random() * 0.3;
+      return;
     }
+    data.actor.play(name, { once, offset });
+  }
+
+  /** 사람의 왼손에 물건을 쥐여 준다: 손바닥 자리(손목 아래)에 놓고 손목 뼈를 따라가게 한다 */
+  holdInLeftHand(person, object, offset) {
+    const wrist = person.userData.actor.root.getObjectByName('WristL');
+    person.updateWorldMatrix(true, true);
+    const at = wrist.getWorldPosition(new THREE.Vector3());
+    object.position.copy(person.worldToLocal(at).add(offset));
+    person.add(object);
+    wrist.attach(object);
   }
 
   /**
@@ -614,13 +601,13 @@ export class ArcheryScene {
   buildArchers() {
     this.archers = LANES.map((x, i) => {
       const person = this.makePerson(i, { shirt: PLAYER_COLORS[i] });
-      const bow = this.makeBow();
-      bow.position.set(0.3, 0.86, 0.02);
-      bow.rotation.set(-0.35, Math.PI, 0, 'YXZ'); // 선수 앞(+z)을 보고, 안정봉이 앞쪽 아래로 처지게
-      person.add(bow);
       person.position.set(x - 0.25, 0, 0.75);
       person.rotation.y = Math.PI / 2;
       this.scene.add(person);
+      // 활은 늘어뜨린 왼손에 쥔다: 손잡이가 손바닥에 오고, 선수 앞(+z)을 보며 안정봉이 앞쪽 아래로 처지게
+      const bow = this.makeBow();
+      bow.rotation.set(-0.35, Math.PI, 0, 'YXZ');
+      this.holdInLeftHand(person, bow, new THREE.Vector3(0, -0.07, 0.01));
       return person;
     });
   }
@@ -873,6 +860,7 @@ export class ArcheryScene {
       { model: 1, shirt: PLAYER_COLORS[1] },
       { model: 2, shirt: null },
     ];
+    // (시상대의 사람은 무대에 오른 뒤 첫 자세로 재야 하므로 장면에 넣은 다음 동작을 고른다)
     this.medalists = this.steps.map((step, i) => {
       const person = this.makePerson(looks[i].model, { shirt: looks[i].shirt });
       person.position.set(step.x, step.height, -0.45);
@@ -914,7 +902,8 @@ export class ArcheryScene {
     });
     // 가슴 앞, 위에서 내려온다
     person.updateWorldMatrix(true, true);
-    const chest = person.localToWorld(new THREE.Vector3(0, 1.22, 0.16));
+    const chestBone = person.getObjectByName('Chest');
+    const chest = chestBone.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.06, 0.14).applyQuaternion(person.getWorldQuaternion(new THREE.Quaternion())));
     const start = chest.clone().add(new THREE.Vector3(0, 0.9, 0.2));
     this.scene.add(medal);
     await this.tween(900, (k) => {
@@ -925,9 +914,9 @@ export class ArcheryScene {
     // 몸통 뼈에 붙여 움직임을 따라가게 한다
     const torso = person.getObjectByName('Torso');
     torso?.attach(medal);
-    this.play(person, 'Jump', { once: true });
+    this.play(person, 'jump', { once: true });
     this.medalists.forEach((other, i) => {
-      if (i !== rank) this.play(other, 'Clapping');
+      if (i !== rank) this.play(other, 'clap');
     });
   }
 
@@ -998,7 +987,7 @@ export class ArcheryScene {
   endCeremony() {
     for (const person of this.medalists ?? []) {
       person.removeFromParent();
-      this.mixers = this.mixers.filter((m) => m !== person.userData.mixer);
+      this.actors = this.actors.filter((p) => p !== person);
     }
     this.medalists = null;
     this.swing = null;
@@ -1035,7 +1024,15 @@ export class ArcheryScene {
         t.resolve();
       }
     }
-    for (const mixer of this.mixers) mixer.update(dt);
+    for (const person of this.actors) {
+      const { actor, clap } = person.userData;
+      actor.update(dt);
+      if (clap) {
+        // 박수: 클립을 돌린 뒤 팔을 얹는다. 0.3초에 걸쳐 팔이 올라온다
+        const t = this.time - person.userData.clapAt;
+        clap.pose(Math.max(0, t), THREE.MathUtils.clamp(t / 0.3, 0, 1));
+      }
+    }
     this.updateFlags();
     if (this.aimLane !== null) this.reticle.position.set(this.reticlePoint.x, this.reticlePoint.y, 0.01);
     if (this.medalists) {

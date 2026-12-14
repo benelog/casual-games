@@ -131,7 +131,11 @@ test('설정을 검증해 읽고 쓴다', () => {
   const store = new SaveStore(storage);
   assert.deepEqual(store.loadSettings(), DEFAULT_SETTINGS);
   store.saveSettings({ mode: 'versus' });
-  assert.deepEqual(store.loadSettings(), { mode: 'versus' });
+  assert.deepEqual(store.loadSettings(), { mode: 'versus', view: 'third' });
+  store.saveSettings({ mode: 'shots', view: 'first' });
+  assert.deepEqual(store.loadSettings(), { mode: 'shots', view: 'first' });
+  store.saveSettings({ mode: 'shots', view: 'sideways' });
+  assert.equal(store.loadSettings().view, 'third');
 });
 
 test('모드별 최고 점수와 최고 연속 성공을 따로 겨룬다', () => {

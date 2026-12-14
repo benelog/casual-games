@@ -24,6 +24,7 @@ import {
 } from './physics.js';
 import { createRenderer, startLoop } from '../../shared/gpu.js';
 import { damp } from '../../shared/util.js';
+import { Hoopers, thirdPersonCamera } from './people.js';
 
 const ASSETS = new URL('../assets/', import.meta.url);
 const asset = (path) => new URL(path, ASSETS).href;
@@ -77,6 +78,9 @@ export class BasketballScene {
     this.handPop = 0;
     this.aimYaw = null; // 조준 화살표 방향 (null 이면 감춘다)
     this.net = { sx: 0, sz: 0, vx: 0, vz: 0, stretch: 0, vs: 0, ripple: 0, phase: 0 };
+    this.view = 'third'; // 'first' (내 눈) | 'third' (내 캐릭터의 어깨 뒤)
+    this.holding = false; // 공을 들고 던지기를 기다리는 중 (조준 화살표)
+    this.hoopers = new Hoopers(this.scene); // 던지는 사람과 패스해 주는 친구 (people.js)
     this.timeScale = 1; // ?debug 에서 느리게·빠르게 볼 수 있다
     this.onFrame = null; // (dt) => boolean, 매 프레임 main.js 가 조준 게이지 등을 처리한다. 움직이는 것이 있으면 true
     this.onEvent = null; // (event) => void, 물리에서 일어난 일
@@ -99,6 +103,7 @@ export class BasketballScene {
       loadTexture(textures, 'textures/wood_floor_nor_gl_512.jpg'),
       loadTexture(textures, 'textures/wood_floor_rough_512.jpg'),
       new GLTFLoader().loadAsync(asset('models/hoop.glb')),
+      this.hoopers.load(),
     ]);
 
     env.mapping = THREE.EquirectangularReflectionMapping;
@@ -114,6 +119,13 @@ export class BasketballScene {
     this.buildCourt({ map: woodMap, normalMap: woodNormal, roughnessMap: woodRough });
     this.buildHoop(gltf.scene);
     this.buildBall(gltf.scene);
+    this.hoopers.build(() => {
+      const mesh = new THREE.Mesh(this.ballGeometry, this.ballMaterial);
+      mesh.castShadow = true;
+      return mesh;
+    });
+    this.hoopers.setStage(this.stage);
+    this.hoopers.setView(this.view);
     this.buildAim();
     this.buildLights();
 
@@ -378,21 +390,50 @@ export class BasketballScene {
 
   /** 던지는 자리를 바꾼다. cut 이면 카메라를 바로 옮긴다 */
   setStage(stage, { cut = false } = {}) {
+    if (stage !== this.stage) this.hoopers.setStage(stage);
     this.stage = stage;
     if (cut) this.cut = true;
   }
 
-  /** 손에 공을 든다 (visible=false 면 내려놓는다) */
+  /** 'first' | 'third': 1인칭(내 눈)과 3인칭(내 캐릭터의 어깨 뒤) */
+  setView(view) {
+    this.view = view;
+    this.hoopers.setView(view);
+    this.cut = true;
+  }
+
+  /** 2인 대전: 지금 던지는 사람 (3인칭에서 보이는 캐릭터) */
+  setPlayer(player) {
+    this.hoopers.setPlayer(player);
+  }
+
+  /** 친구가 패스한 공을 받을 때까지 기다린다 */
+  feed() {
+    return this.hoopers.feed();
+  }
+
+  /** 슛 동작을 하고, 공이 손을 떠나는 자리를 돌려준다 (physics.launch 의 from). yaw: 던지는 방향 */
+  shoot(yaw) {
+    return this.hoopers.shoot(yaw);
+  }
+
+  /** 새 판·메뉴: 사람들이 들고 있던 공을 치운다 */
+  resetPeople() {
+    this.hoopers.reset();
+  }
+
+  /** 손에 공을 든다 (visible=false 면 내려놓는다). 3인칭에서는 캐릭터가 공을 들고 있으면 늘 보인다 */
   showHand(visible) {
     if (!this.hand) return;
-    if (visible && !this.hand.visible) this.handPop = 0;
-    this.hand.visible = visible;
+    if (visible && !this.holding) this.handPop = 0;
+    this.holding = visible;
     if (!visible) this.setAim(null);
   }
 
   /** 조준 화살표의 방향 (yaw, 라디안). null 이면 감춘다 */
   setAim(yaw) {
     this.aimYaw = yaw;
+    this.hoopers.setAim(yaw);
   }
 
   /** 물리 공에 맞춰 메시를 만들고 옮긴다. 물리에서 빠진 공의 메시는 치운다 */
@@ -448,6 +489,15 @@ export class BasketballScene {
   /** 지금 자리에 맞는 카메라 자리로 k(0~1) 만큼 다가간다 */
   placeCamera(k) {
     const { distance, angle } = this.stage;
+    if (this.view === 'third') {
+      const { position, look } = thirdPersonCamera(this.stage, this.camera.aspect < 0.8);
+      const flying = this.court?.balls.find((b) => b.live && !b.result);
+      if (flying) look.lerp(new THREE.Vector3(flying.x, flying.y, flying.z), 0.15);
+      this.camera.position.lerp(position, k);
+      this.camLook.lerp(look, k);
+      this.camera.lookAt(this.camLook);
+      return;
+    }
     const back = distance + 0.4 + CAMERA_BACK;
     const target = new THREE.Vector3(Math.sin(angle) * back, CAMERA_Y, Math.cos(angle) * back);
     // 위아래로는 손에 든 공(아래)과 림(위)의 가운데를 본다
@@ -481,6 +531,7 @@ export class BasketballScene {
     }
     this.syncBalls();
     if (this.updateNet(dt)) lively = casters = true;
+    if (this.hoopers.update(dt)) lively = casters = true;
     if (this.updateHand(dt)) lively = true;
 
     const from = this.camera.position.clone();
@@ -500,7 +551,22 @@ export class BasketballScene {
 
   /** 손에 든 공: 처음 나타날 때 살짝 튀어 오르고, 조준 화살표를 붙인다. 움직였으면 true */
   updateHand(dt) {
-    if (!this.hand?.visible) {
+    if (this.view === 'third') {
+      // 캐릭터의 두 손 사이의 공 (people.js 가 자세를 잡은 뒤의 자리)
+      const p = this.hoopers.handBall();
+      this.hand.visible = !!p;
+      this.aimArrow.visible = !!p && this.holding && this.aimYaw !== null;
+      if (!p) return false;
+      this.hand.position.copy(p);
+      this.hand.scale.setScalar(1);
+      if (this.aimArrow.visible) {
+        this.aimArrow.position.copy(p);
+        this.aimArrow.rotation.set(0, Math.atan2(p.x, p.z) - this.aimYaw, 0);
+      }
+      return false;
+    }
+    this.hand.visible = this.holding && this.hoopers.has;
+    if (!this.hand.visible) {
       this.aimArrow.visible = false;
       return false;
     }

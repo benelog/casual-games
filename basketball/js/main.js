@@ -49,6 +49,24 @@ for (const player of [0, 1]) $(`player-${player}`).querySelector('.name').textCo
 
 $('btn-sound').setAttribute('aria-pressed', String(sound.enabled));
 
+// ---------- 시점 ----------
+
+function applyView() {
+  scene.setView(settings.view);
+  $('btn-view').textContent = t(`view.${settings.view}`);
+}
+
+function toggleView() {
+  settings = { ...settings, view: settings.view === 'third' ? 'first' : 'third' };
+  store.saveSettings(settings);
+  applyView();
+}
+
+$('btn-view').addEventListener('click', (event) => {
+  toggleView();
+  event.currentTarget.blur(); // 스페이스로 던질 때 버튼이 다시 눌리지 않게
+});
+
 // ---------- 메뉴 ----------
 
 function renderMenu() {
@@ -92,6 +110,8 @@ function openMenu() {
   for (const ball of [...court.balls]) court.remove(ball);
   scene.setStage(STAGES[0]);
   scene.showHand(false);
+  scene.resetPeople();
+  scene.setPlayer(0);
   renderMenu();
   setState('menu');
   setStatus('');
@@ -112,6 +132,7 @@ function newGame(first) {
   clockRunning = false;
   lastTick = 0;
   game = new ShootoutGame({ mode: settings.mode, first });
+  scene.setPlayer(game.current);
   scene.setStage(game.stage, { cut: true });
   setState('playing');
   updateHud();
@@ -232,15 +253,22 @@ async function play(token) {
     }
     previous = game.current;
     first = false;
+    scene.setPlayer(game.current);
 
+    // 골대 옆의 친구가 패스해 준 공을 받는다 (60초 챌린지의 시간은 그동안에도 흐른다)
+    if (game.canShoot) await scene.feed();
+    if (token !== session) return;
     const shot = game.canShoot ? await waitShot() : null;
     if (token !== session) return;
     if (!shot) break; // 시간이 다 되었다
 
     game.release();
     if (game.mode === 'time' && !clockRunning) clockRunning = true;
+    // 3인칭은 캐릭터가 무릎을 굽혔다 뛰어올라 공을 놓을 때까지 기다린다. 공은 그 손에서 날아간다
+    const from = await scene.shoot(shot.yaw);
+    if (token !== session) return;
     tidyBalls();
-    const ball = court.add(launch(stage.distance, stage.angle, shot));
+    const ball = court.add(launch(stage.distance, stage.angle, shot, from ?? undefined));
     sound.play('release', 1, { volume: 0.6 + 0.4 * shot.power });
     setStatus('');
     const outcome = await waitResult(ball);
@@ -404,6 +432,7 @@ $('btn-sound').addEventListener('click', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const enter = event.key === 'Enter';
+  if ((event.key === 'v' || event.key === 'V') && !event.target.closest?.('input, textarea')) return toggleView();
   if (state === 'menu') {
     if (enter && !event.target.closest?.('button, a, summary')) {
       event.preventDefault();
@@ -501,6 +530,9 @@ scene.onEvent = (event) => {
     case 'net':
       sound.swish(!event.ball.touchedRim && !event.ball.touchedBoard);
       break;
+    case 'catch':
+      sound.bounce(2.5);
+      break;
     case 'score':
     case 'miss':
       if (flight?.ball === event.ball) {
@@ -545,8 +577,11 @@ if (params.has('debug')) {
   };
 }
 
+scene.hoopers.onEvent = (event) => scene.onEvent?.(event);
+
 try {
   await scene.load();
+  applyView();
   $('loading').hidden = true;
   openMenu();
 } catch (error) {

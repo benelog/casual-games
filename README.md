@@ -96,6 +96,11 @@ npm test         # node --test
 - **유틸** `shared/util.js`: 시드 난수 `createRng`, `shuffle`, `formatTime`, 프레임 보간 `damp`.
 - **메뉴·HUD** `shared/ui.js`: 선택 버튼 묶음 `segmented`, 잠깐 떴다 실제 시간으로 사라지는 알림 `createToast`,
   메뉴가 열릴 때 키보드 사용자에게만 기본 버튼으로 포커스를 옮기는 `focusForKeyboard`.
+- **사람 캐릭터** `shared/people/`: 「신촌 캠퍼스 1997」(yonsei-1997)의 인물 모델과 모션 캡처 동작.
+  `new People().make('p06')` 이 사람 하나(`holder` 를 장면에 넣고 매 프레임 `update(dt)`, 동작은 `play(name)`)를 만든다.
+  앉은 다리 위에 서서 하는 손짓을 얹는 `blend('sit', 'emote-yes')`, 공 다루기 자세 `ballpose.js`, 박수 `clap.js`
+  (팔을 IK 로 얹는다)가 있다. 리그에 없는 게임용 동작(쓰러지기·밀기·춤·점프 …)은 `scripts/people_clips.py` 로
+  yonsei-1997 의 Blender 도구를 써서 `shared/assets/models/people/games-*.glb` 로 만든다.
 - **공용 에셋** `shared/assets/`: 여러 게임이 같이 쓰는 카드·칩·텍스처·캐릭터·HDRI. 출처는 `shared/assets/CREDITS.md`.
 
 ## 배포

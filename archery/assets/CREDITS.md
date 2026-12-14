@@ -1,15 +1,13 @@
 # 에셋 출처
 
-모두 CC0 라 출처 표기 의무는 없지만 기록해 둔다.
+모두 CC0 라 출처 표기 의무는 없지만 기록해 둔다. 선수와 시상대의 사람은 「신촌 캠퍼스 1997」의 인물로,
+출처는 [`shared/assets/CREDITS.md`](../../shared/assets/CREDITS.md) 의 「사람 캐릭터」에 있다.
 
 | 경로 | 내용 | 출처 | 라이선스 |
 | --- | --- | --- | --- |
 | `hdri/orlando_stadium_1k.hdr` | 환경 조명 | [Poly Haven — orlando_stadium](https://polyhaven.com/a/orlando_stadium) | CC0 |
 | `hdri/orlando_stadium_4k.jpg` | 경기장 배경 (같은 HDRI 의 톤매핑 JPG 를 4096×2048 로 줄임) | 〃 | CC0 |
 | `textures/Grass005_*` | 잔디 (색·노멀·러프니스) | [ambientCG — Grass 005](https://ambientcg.com/view?id=Grass005) | CC0 |
-| `models/Man.glb` | 사대의 빨간 선수, 시상대 금메달 | Quaternius — [Poly Pizza: Man](https://poly.pizza/m/HMnuH5geEG) | CC0 |
-| `models/Man2.glb` | 사대의 파란 선수, 시상대 은메달 | Quaternius — [Poly Pizza: Man](https://poly.pizza/m/fjHyMd5Wxw) | CC0 |
-| `models/ManLongSleeves.glb` | 시상대 동메달 | Quaternius — [Poly Pizza: Man in Long Sleeves](https://poly.pizza/m/DLptRuewTn) | CC0 |
 | `sounds/draw.mp3` | 시위 당기기 (`creak2`) | [Kenney — RPG Audio](https://kenney.nl/assets/rpg-audio) | CC0 |
 | `sounds/release.mp3`, `tick.mp3`, `set-win.mp3`, `turn.mp3` | 시위 놓기, 남은 시간 5초, 세트 승리, 차례 바뀜 (`pluck_001`, `tick_002`, `confirmation_002`, `bong_001`) | [Kenney — Interface Sounds](https://kenney.nl/assets/interface-sounds) | CC0 |
 | `sounds/hit.mp3`, `miss.mp3` | 과녁에 꽂힘, 빗나감 (`impactSoft_heavy_001`, `impactGeneric_light_000`) | [Kenney — Impact Sounds](https://kenney.nl/assets/impact-sounds) | CC0 |
